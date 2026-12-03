@@ -62,7 +62,7 @@ input[type=range]{width:100%}
 </head>
 <body data-s="idle">
 <header>
-  <h1>アバターと会話・試作版 v14</h1>
+  <h1>アバターと会話・試作版 v15</h1>
   <button class="gear" id="openSet">設定</button>
 </header>
 <main>
@@ -207,6 +207,7 @@ async function fetchT(url, opt, ms = 30000){
   finally{ clearTimeout(t); }
 }
 let stopSpeak = false;
+function onAudioStart(){ if (state === 'speaking' && current !== 'talk') show('talk'); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // iPhone：マイク使用後は音の出口が受話口のままになるので、再生用に切り替える
 function audioMode(type){ if (cfg.stt !== 'openai' && cfg.tts !== 'openai') return; try{ if (navigator.audioSession) navigator.audioSession.type = type; }catch(e){} }
@@ -231,7 +232,7 @@ function speak(text){
       if (v) u.voice = v;
       let done = false;
       const fin = () => { if (done) return; done = true; clearTimeout(t); next(); };
-      u.onstart = () => { started = true; status(''); };
+      u.onstart = () => { started = true; status(''); onAudioStart(); };
       u.onend = fin; u.onerror = fin;
       const t = setTimeout(fin, 2500 + part.length * 300 / cfg.rate); // iPhoneで終了合図が来ないときの保険
       speechSynthesis.speak(u);
@@ -262,7 +263,7 @@ async function speakOpenAI(text){
   if (stopSpeak){ URL.revokeObjectURL(url); return; }
   await new Promise(res => {
     let done = false; const fin = () => { if (done) return; done = true; clearInterval(iv); URL.revokeObjectURL(url); res(); };
-    player.onended = fin; player.onerror = fin;
+    player.onended = fin; player.onerror = fin; player.onplaying = () => onAudioStart();
     const iv = setInterval(() => { if (stopSpeak){ player.pause(); fin(); } }, 200);
     player.src = url; player.preservesPitch = true; player.playbackRate = 1;
     const p = player.play(); if (p) p.catch(fin);
@@ -423,6 +424,7 @@ function systemPrompt(){
     cfg.avName ? `あなたの名前は「${cfg.avName}」です。` : '名前を聞かれたら、まだ名前がないと答えてください。',
     `相手のことは「${you}」と呼びます。`,
     '返事は音声で読み上げられます。1〜3文の短い話し言葉で、わかりやすい日本語で答えてください。',
+    '返事は必ず、短い相づち（「そうなんですね。」「いいですね！」「なるほど。」など、10文字以内で「。」か「！」で終わる一文）から始めてください。',
     '箇条書き、記号、絵文字、英語の略語は使わないでください。',
     '相手の話をよく聞き、共感してから、ときどき質問を返して会話を続けてください。',
     '病気・薬・お金・契約などの大事な判断は、ご家族やお医者さんなど身近な人に相談するよう、やさしく勧めてください。',
@@ -513,7 +515,7 @@ function playUrl(url){
   return new Promise(res => {
     if (stopSpeak){ URL.revokeObjectURL(url); return res(); }
     let done = false; const fin = () => { if (done) return; done = true; clearInterval(iv); URL.revokeObjectURL(url); res(); };
-    player.onended = fin; player.onerror = fin;
+    player.onended = fin; player.onerror = fin; player.onplaying = () => onAudioStart();
     const iv = setInterval(() => { if (stopSpeak){ player.pause(); fin(); } }, 150);
     player.src = url; player.preservesPitch = true; player.playbackRate = 1;
     const p = player.play(); if (p) p.catch(fin);
@@ -558,9 +560,8 @@ async function turn(){
         setState('speaking'); status('');
         // 表情の絵は最初の約1秒だけ見せてから、口の動く絵に切り替える
         if (emo === 'laugh' || emo === 'sorry' || emo === 'nod'){
-          show(emo, true);
-          setTimeout(() => { if (state === 'speaking') show('talk'); }, 1000);
-        } else show('talk');
+          show(emo, true).then(() => { if (state === 'speaking' && current !== 'talk') show('blink'); });
+        }
       },
       sentence => { shown += sentence; $('ai').textContent = shown; q.push(sentence); });
     await q.done();
