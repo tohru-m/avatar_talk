@@ -28,6 +28,7 @@ body.showyou .you{display:block}
 .meterbox{height:6px;border-radius:3px;background:#2e333b;overflow:hidden;margin:4px 0 6px;visibility:hidden}
 body[data-s=listening] .meterbox{visibility:visible}
 .meter{height:100%;width:0;background:var(--listen);transition:width .08s}
+body:not(.showai) .ai{display:none}
 .ai{font-size:21px;line-height:1.55;max-height:7.8em;overflow-y:auto}
 .mainbtn{width:100%;max-width:520px;min-height:76px;border:0;border-radius:40px;background:var(--accent);color:#1b1b1b;
   font-size:24px;font-weight:700;letter-spacing:.05em}
@@ -61,7 +62,7 @@ input[type=range]{width:100%}
 </head>
 <body data-s="idle">
 <header>
-  <h1>アバターと会話・試作版 v12</h1>
+  <h1>アバターと会話・試作版 v13</h1>
   <button class="gear" id="openSet">設定</button>
 </header>
 <main>
@@ -126,6 +127,7 @@ input[type=range]{width:100%}
     <label for="pitch">声の高さ：<span id="pitchV"></span></label>
     <input type="range" id="pitch" min="0.6" max="1.6" step="0.05">
     <div class="row"><button class="reset" id="testVoice" style="flex:1;min-height:44px;border-radius:10px;border:0;margin-top:12px;font-size:16px">声を試す</button></div>
+    <label class="check"><input type="checkbox" id="showAi">アバターの返事を文字で表示する</label>
     <label class="check"><input type="checkbox" id="showYou">自分が話した言葉を文字で表示する</label>
     <label class="check"><input type="checkbox" id="auto">話し終わったら自動で聞き取りを続ける</label>
     <div class="btns">
@@ -148,7 +150,7 @@ const cfg = {
   voice: store.get('voice',''), rate: parseFloat(store.get('rate','0.95')),
   pitch: parseFloat(store.get('pitch','1')), auto: store.get('auto','0') === '1',
   stt: store.get('stt2','safari'), sttModel: store.get('sttModel','gpt-4o-mini-transcribe'),
-  tts: store.get('tts2','iphone'), showYou: store.get('showYou','0') === '1', ttsVoice: store.get('ttsVoice','coral'), ttsModel: store.get('ttsModel','gpt-4o-mini-tts')
+  tts: store.get('tts2','iphone'), showYou: store.get('showYou','0') === '1', showAi: store.get('showAi','0') === '1', ttsVoice: store.get('ttsVoice','coral'), ttsModel: store.get('ttsModel','gpt-4o-mini-tts')
 };
 
 /* ---------- 動画の切り替え ---------- */
@@ -509,7 +511,7 @@ $('main').addEventListener('click', () => {
 function openSettings(){
   $('key').value = cfg.key; $('model').value = cfg.model; $('userName').value = cfg.userName; $('avName').value = cfg.avName;
   $('stt').value = cfg.stt; $('sttModel').value = cfg.sttModel;
-  $('showYou').checked = cfg.showYou;
+  $('showYou').checked = cfg.showYou; $('showAi').checked = cfg.showAi;
   $('tts').value = cfg.tts; $('ttsVoice').value = cfg.ttsVoice;
   loadVoices(); $('rate').value = cfg.rate; $('pitch').value = cfg.pitch; $('auto').checked = cfg.auto;
   $('rateV').textContent = cfg.rate; $('pitchV').textContent = cfg.pitch;
@@ -520,6 +522,7 @@ function readForm(){
   cfg.avName = $('avName').value.trim(); cfg.voice = $('voice').value; cfg.rate = parseFloat($('rate').value);
   cfg.pitch = parseFloat($('pitch').value); cfg.auto = $('auto').checked;
   cfg.showYou = $('showYou').checked; document.body.classList.toggle('showyou', cfg.showYou);
+  cfg.showAi = $('showAi').checked; document.body.classList.toggle('showai', cfg.showAi);
   cfg.tts = $('tts').value; cfg.ttsVoice = $('ttsVoice').value;
   cfg.stt = $('stt').value; cfg.sttModel = $('sttModel').value.trim() || 'gpt-4o-mini-transcribe';
 }
@@ -541,6 +544,7 @@ $('saveSet').onclick = () => {
 $('resetChat').onclick = () => { history = []; $('you').textContent = ''; $('ai').textContent = '会話をリセットしました。'; $('sheet').classList.remove('open'); };
 
 document.body.classList.toggle('showyou', cfg.showYou);
+document.body.classList.toggle('showai', cfg.showAi);
 if (!cfg.key) openSettings();
 }
 </script>
