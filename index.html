@@ -19,8 +19,7 @@ main{flex:1;display:flex;flex-direction:column;align-items:center;gap:10px;paddi
 .stage{flex:1;min-height:0;width:100%;display:flex;justify-content:center;align-items:center}
 .avatar{position:relative;height:100%;max-height:100%;aspect-ratio:4/5;max-width:100%;border-radius:22px;overflow:hidden;background:#000;
   box-shadow:0 0 0 4px transparent;transition:box-shadow .3s}
-.avatar video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .12s}
-.avatar video.on{opacity:1}
+.avatar canvas{position:absolute;inset:0;width:100%;height:100%}
 body[data-s=listening] .avatar{box-shadow:0 0 0 5px var(--listen)}
 body[data-s=thinking] .avatar{box-shadow:0 0 0 5px var(--think)}
 .caption{width:100%;max-width:720px;min-height:3.2em}
@@ -62,17 +61,13 @@ input[type=range]{width:100%}
 </head>
 <body data-s="idle">
 <header>
-  <h1>アバターと会話・試作版 v11</h1>
+  <h1>アバターと会話・試作版 v12</h1>
   <button class="gear" id="openSet">設定</button>
 </header>
 <main>
   <div class="stage">
     <div class="avatar" id="avatar">
-      <video id="v-blink" src="blink.mp4" muted playsinline autoplay loop preload="auto" class="on"></video>
-      <video id="v-talk" src="talk.mp4" muted playsinline loop preload="auto"></video>
-      <video id="v-nod" src="nod.mp4" muted playsinline loop preload="auto"></video>
-      <video id="v-laugh" src="laugh.mp4" muted playsinline preload="auto"></video>
-      <video id="v-sorry" src="sorry.mp4" muted playsinline preload="auto"></video>
+      <canvas id="face" width="384" height="480"></canvas>
     </div>
   </div>
   <div class="side">
@@ -157,25 +152,31 @@ const cfg = {
 };
 
 /* ---------- 動画の切り替え ---------- */
-const vids = {}; ['blink','talk','nod','laugh','sorry'].forEach(n => vids[n] = $('v-'+n));
-let current = 'blink';
-// iPhoneは、タップした直後でないと動画を再生できないことがある。
-// そこで、タップの瞬間に5本すべてを再生しておき、以後は止めずに「見せる動画」だけを切り替える。
-function playAll(){
-  Object.values(vids).forEach(v => { v.loop = true; if (v.paused){ const p = v.play(); if (p) p.catch(() => {}); } });
+// 動画の代わりに、パラパラ漫画（1枚の画像に並べたコマ）を順番に描く。
+// iPhoneの動画の再生制限（低電力モードなど）を受けない。
+const FPS = 12, FW = 384, FH = 480, COLS = 8;
+const clips = { blink:14, talk:28, nod:27, laugh:26, sorry:25 };
+const sheets = {};
+Object.keys(clips).forEach(n => { const im = new Image(); im.src = 'sprite_' + n + '.jpg'; sheets[n] = im; });
+const cv = $('face'), cx = cv.getContext('2d');
+let current = 'blink', frame = 0, lastT = 0;
+function draw(){
+  const im = sheets[current];
+  if (!im.complete || !im.naturalWidth) return;
+  const f = frame % clips[current];
+  cx.drawImage(im, (f % COLS) * FW, Math.floor(f / COLS) * FH, FW, FH, 0, 0, FW, FH);
 }
+function loop(t){
+  if (t - lastT >= 1000 / FPS){ lastT = t; frame++; draw(); }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+function playAll(){}
 function show(name, once){
-  const v = vids[name];
   return new Promise(res => {
-    if (once){ try{ v.currentTime = 0 }catch(e){} }
-    if (v.paused){
-      const p = v.play();
-      if (p) p.catch(() => status('動画を再生できませんでした。低電力モードがオンならオフにして、もう一度ボタンを押してください。'));
-    }
-    v.classList.add('on');
-    if (current !== name){ vids[current].classList.remove('on'); current = name; }
+    if (current !== name || once){ current = name; frame = 0; draw(); }
     if (!once) res();
-    else setTimeout(res, (v.duration || 2.2) * 1000);
+    else setTimeout(res, clips[name] / FPS * 1000);
   });
 }
 
@@ -404,6 +405,7 @@ function listenSafari(){
     };
     rec.onerror = e => { err = e.error; };
     rec.onend = () => { clearTimeout(silence); rec = null;
+      if (!text) why = err === 'no-speech' || !err ? '声が届きませんでした' : ('マイクの状態：' + err);
       if (err && err !== 'no-speech' && err !== 'aborted' && !text) rej(new Error(err)); else res(text.trim()); };
     rec.start();
     silence = setTimeout(() => { try{ rec && rec.stop() }catch(e){} }, 8000); // 何も話さないとき
@@ -450,15 +452,25 @@ async function ask(text){
 }
 
 /* ---------- 会話の流れ ---------- */
+let quiet = 0;
 async function turn(){
   try{
     why = ''; setState('listening'); status(''); show('nod');
     $('you').textContent = '🗣 …';
     const heard = await listen();
-    if (!heard){ $('you').textContent = ''; status('聞き取れませんでした：' + (why || '原因不明') + '。もう一度ボタンを押してください。'); toIdle(); return; }
+    if (!heard){
+      $('you').textContent = ''; toIdle();
+      // 自動で聞き続ける設定なら、黙って聞き直す（3回まで）。それ以外は短く案内して数秒で消す
+      if (cfg.auto && quiet < 3){ quiet++; setTimeout(() => { if (state === 'idle') turn(); }, 300); return; }
+      quiet = 0;
+      status('聞き取れませんでした（' + (why || '声が届きませんでした') + '）。ボタンを押して、もう一度話しかけてください。');
+      setTimeout(() => { if (state === 'idle') status(''); }, 6000);
+      return;
+    }
+    quiet = 0;
     setState('thinking'); show('blink');
     const { text, emo } = await ask(heard);
-    setState('speaking');
+    setState('speaking'); status('');
     $('ai').textContent = text;
     // 待たせないよう、声はすぐに出し始める。表情の動画は最初の約1秒だけ見せてから口の動きに切り替える
     if (emo === 'laugh' || emo === 'sorry' || emo === 'nod'){
