@@ -62,7 +62,7 @@ input[type=range]{width:100%}
 </head>
 <body data-s="idle">
 <header>
-  <h1>アバターと会話・試作版 v13</h1>
+  <h1>アバターと会話・試作版 v14</h1>
   <button class="gear" id="openSet">設定</button>
 </header>
 <main>
@@ -150,7 +150,7 @@ const cfg = {
   voice: store.get('voice',''), rate: parseFloat(store.get('rate','0.95')),
   pitch: parseFloat(store.get('pitch','1')), auto: store.get('auto','0') === '1',
   stt: store.get('stt2','safari'), sttModel: store.get('sttModel','gpt-4o-mini-transcribe'),
-  tts: store.get('tts2','iphone'), showYou: store.get('showYou','0') === '1', showAi: store.get('showAi','0') === '1', ttsVoice: store.get('ttsVoice','coral'), ttsModel: store.get('ttsModel','gpt-4o-mini-tts')
+  tts: store.get('tts2','iphone'), showYou: store.get('showYou','0') === '1', showAi: store.get('showAi','0') === '1', ttsVoice: store.get('ttsVoice2','nova'), ttsModel: store.get('ttsModel','gpt-4o-mini-tts')
 };
 
 /* ---------- 動画の切り替え ---------- */
@@ -264,7 +264,7 @@ async function speakOpenAI(text){
     let done = false; const fin = () => { if (done) return; done = true; clearInterval(iv); URL.revokeObjectURL(url); res(); };
     player.onended = fin; player.onerror = fin;
     const iv = setInterval(() => { if (stopSpeak){ player.pause(); fin(); } }, 200);
-    player.src = url; player.playbackRate = cfg.rate;
+    player.src = url; player.preservesPitch = true; player.playbackRate = 1;
     const p = player.play(); if (p) p.catch(fin);
     setTimeout(fin, 60000);
   });
@@ -381,7 +381,7 @@ function listenOpenAI(){
           const th = Math.max(0.012, floor * 2.5);
           if (rms > th){ loudMs += dt; lastLoud = now; if (loudMs > 200) spoke = true; }
           else loudMs = Math.max(0, loudMs - dt);
-          if (spoke && now - lastLoud > 1600) return finish();              // 話し終わって約1.6秒の無音
+          if (spoke && now - lastLoud > 1000) return finish();              // 話し終わって約1秒の無音
           if (!spoke && now - t0 > 10000) return finish();                  // 10秒話さなければ終了
         }
       }
@@ -453,6 +453,86 @@ async function ask(text){
   return { text: out, emo };
 }
 
+/* 返事を一文できるたびに受け取る（待ち時間を短くするため） */
+async function askStream(text, onEmo, onSentence){
+  history.push({ role:'user', content:text });
+  history = history.slice(-20);
+  const body = { model: cfg.model, stream: true, messages: [{ role:'system', content: systemPrompt() }, ...history], max_completion_tokens: 1200 };
+  if (cfg.model.startsWith('gpt-5')) body.reasoning_effort = 'minimal';
+  const r = await fetchT('https://api.openai.com/v1/chat/completions', {
+    method:'POST', headers:{ 'Content-Type':'application/json', 'Authorization':'Bearer ' + cfg.key }, body: JSON.stringify(body)
+  }, 45000);
+  if (!r.ok){ const j = await r.json().catch(() => ({})); throw new Error((j.error && j.error.message) || ('HTTP ' + r.status)); }
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let lines = '', raw = '', tagDone = false, buf = '', full = '';
+  const emit = t => { t = t.replace(/\[(laugh|sorry|nod|normal)\]/gi, '').trim(); if (t){ full += t; onSentence(t); } };
+  const feed = d => {
+    if (!tagDone){
+      raw += d;
+      const tr = raw.trimStart();
+      if (tr.startsWith('[') && !tr.includes(']') && tr.length < 14) return;
+      const m = raw.match(/^\s*\[(laugh|sorry|nod|normal)\]\s*/i);
+      onEmo(m ? m[1].toLowerCase() : 'normal');
+      d = m ? raw.slice(m[0].length) : raw; tagDone = true;
+    }
+    buf += d;
+    let m;
+    while ((m = buf.match(/^[\s\S]*?[。！？!?\n]/))){ emit(m[0]); buf = buf.slice(m[0].length); }
+  };
+  for (;;){
+    const { value, done } = await reader.read();
+    if (done) break;
+    lines += dec.decode(value, { stream:true });
+    let i;
+    while ((i = lines.indexOf('\n')) >= 0){
+      const line = lines.slice(0, i).trim(); lines = lines.slice(i + 1);
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
+      if (data === '[DONE]') continue;
+      try{ const j = JSON.parse(data); const d = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content; if (d) feed(d); }catch(e){}
+    }
+  }
+  if (!tagDone){ tagDone = true; onEmo('normal'); buf = raw; }
+  emit(buf);
+  if (!full){ full = 'すみません、もう一度お願いします。'; onSentence(full); }
+  history.push({ role:'assistant', content: full });
+  return full;
+}
+
+/* 一文ずつ順番に読み上げる。OpenAIの声は、次の文の音声を先に取りに行っておく */
+async function ttsUrl(text){
+  const r = await fetchT('https://api.openai.com/v1/audio/speech', {
+    method:'POST', headers:{ 'Content-Type':'application/json', 'Authorization':'Bearer ' + cfg.key },
+    body: JSON.stringify({ model: cfg.ttsModel || 'gpt-4o-mini-tts', voice: cfg.ttsVoice || 'nova', input: text,
+      instructions: '日本語で、明るくやわらかい若い女性の声で、高齢の方にも聞き取りやすいよう、はっきり話してください。', response_format:'mp3' })
+  });
+  if (!r.ok) throw new Error('tts ' + r.status);
+  return URL.createObjectURL(await r.blob());
+}
+function playUrl(url){
+  return new Promise(res => {
+    if (stopSpeak){ URL.revokeObjectURL(url); return res(); }
+    let done = false; const fin = () => { if (done) return; done = true; clearInterval(iv); URL.revokeObjectURL(url); res(); };
+    player.onended = fin; player.onerror = fin;
+    const iv = setInterval(() => { if (stopSpeak){ player.pause(); fin(); } }, 150);
+    player.src = url; player.preservesPitch = true; player.playbackRate = 1;
+    const p = player.play(); if (p) p.catch(fin);
+    setTimeout(fin, 60000);
+  });
+}
+function makeQueue(){
+  let chain = Promise.resolve();
+  return {
+    push(text){
+      if (cfg.tts === 'openai'){
+        const u = ttsUrl(text).catch(() => null);            // すぐに取りに行く（先読み）
+        chain = chain.then(async () => { const url = await u; if (stopSpeak) return; if (url) await playUrl(url); else await speak(text); });
+      } else chain = chain.then(() => stopSpeak ? null : speak(text));
+    },
+    done(){ return chain; }
+  };
+}
+
 /* ---------- 会話の流れ ---------- */
 let quiet = 0;
 async function turn(){
@@ -471,16 +551,19 @@ async function turn(){
     }
     quiet = 0;
     setState('thinking'); show('blink');
-    const { text, emo } = await ask(heard);
-    setState('speaking'); status('');
-    $('ai').textContent = text;
-    // 待たせないよう、声はすぐに出し始める。表情の動画は最初の約1秒だけ見せてから口の動きに切り替える
-    if (emo === 'laugh' || emo === 'sorry' || emo === 'nod'){
-      show(emo, true);
-      setTimeout(() => { if (state === 'speaking') show('talk'); }, 1000);
-    } else show('talk');
-    if (cfg.stt === 'openai') await sleep(300); // 録音方式のときだけ、マイクが止まるのを待つ
-    await say(text);
+    stopSpeak = false; audioMode('playback');
+    const q = makeQueue(); let shown = '';
+    await askStream(heard,
+      emo => {
+        setState('speaking'); status('');
+        // 表情の絵は最初の約1秒だけ見せてから、口の動く絵に切り替える
+        if (emo === 'laugh' || emo === 'sorry' || emo === 'nod'){
+          show(emo, true);
+          setTimeout(() => { if (state === 'speaking') show('talk'); }, 1000);
+        } else show('talk');
+      },
+      sentence => { shown += sentence; $('ai').textContent = shown; q.push(sentence); });
+    await q.done();
     audioMode('auto');
     if (state !== 'speaking') return;
     toIdle();
@@ -534,7 +617,7 @@ $('testVoice').onclick = () => { unlockAudio(); readForm(); speechSynthesis.canc
   say('こんにちは。今日はどんな一日でしたか？'); };
 $('saveSet').onclick = () => {
   readForm();
-  store.set('stt2', cfg.stt); store.set('tts2', cfg.tts);
+  store.set('stt2', cfg.stt); store.set('tts2', cfg.tts); store.set('ttsVoice2', cfg.ttsVoice);
   Object.entries(cfg).forEach(([k, v]) => store.set(k, typeof v === 'boolean' ? (v ? '1' : '0') : String(v)));
   $('sheet').classList.remove('open');
   if (!cfg.key) status('APIキーが未設定です。');
