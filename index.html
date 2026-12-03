@@ -164,8 +164,15 @@ function loadVoices(){
 speechSynthesis.onvoiceschanged = loadVoices; loadVoices();
 
 let stopSpeak = false;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// iPhone：マイク使用後は音の出口が受話口のままになるので、再生用に切り替える
+function audioMode(type){ try{ if (navigator.audioSession) navigator.audioSession.type = type; }catch(e){} }
 function speak(text){
   stopSpeak = false;
+  audioMode('playback');
+  try{ speechSynthesis.cancel(); speechSynthesis.resume(); }catch(e){}
+  let started = false;
+  setTimeout(() => { if (!started && !stopSpeak) status('声が出ない場合：音量ボタンで音量を上げ、マナーモードを解除してから、もう一度お試しください。'); }, 4000);
   const parts = text.match(/[^。！？!?\n]+[。！？!?]?/g) || [text];
   return new Promise(res => {
     let i = 0;
@@ -177,6 +184,7 @@ function speak(text){
       const v = voices.find(x => x.voiceURI === cfg.voice); if (v) u.voice = v;
       let done = false;
       const fin = () => { if (done) return; done = true; clearTimeout(t); next(); };
+      u.onstart = () => { started = true; status(''); };
       u.onend = fin; u.onerror = fin;
       const t = setTimeout(fin, 2500 + part.length * 300 / cfg.rate); // iPhoneで終了合図が来ないときの保険
       speechSynthesis.speak(u);
@@ -187,7 +195,8 @@ function speak(text){
 let unlocked = false;
 function unlockAudio(){
   if (unlocked) return; unlocked = true;
-  const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u);
+  audioMode('playback');
+  const u = new SpeechSynthesisUtterance('はい'); u.lang = 'ja-JP'; u.volume = 0.01; speechSynthesis.speak(u);
   Object.values(vids).forEach(v => { v.play().then(() => { if (!v.classList.contains('on')) v.pause() }).catch(()=>{}) });
 }
 
@@ -197,6 +206,8 @@ let rec = null;
 function listen(){
   return new Promise((res, rej) => {
     if (!SR) return rej(new Error('nosr'));
+    try{ speechSynthesis.cancel(); }catch(e){}
+    audioMode('play-and-record');
     rec = new SR(); rec.lang = 'ja-JP'; rec.interimResults = true; rec.continuous = true;
     let text = '', silence = null, err = null;
     const arm = () => { clearTimeout(silence); silence = setTimeout(() => { try{ rec.stop() }catch(e){} }, 1800); };
@@ -266,6 +277,7 @@ async function turn(){
     else if (emo === 'nod') await show('nod', true);
     if (state !== 'speaking') return;
     show('talk');
+    await sleep(300); // マイクが完全に止まるのを待つ
     await speak(text);
     if (state !== 'speaking') return;
     toIdle();
