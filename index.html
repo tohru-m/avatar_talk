@@ -24,7 +24,8 @@ main{flex:1;display:flex;flex-direction:column;align-items:center;gap:10px;paddi
 body[data-s=listening] .avatar{box-shadow:0 0 0 5px var(--listen)}
 body[data-s=thinking] .avatar{box-shadow:0 0 0 5px var(--think)}
 .caption{width:100%;max-width:720px;min-height:3.2em}
-.you{color:var(--sub);font-size:16px;min-height:1.4em}
+.you{color:var(--sub);font-size:16px;min-height:1.4em;display:none}
+body.showyou .you{display:block}
 .meterbox{height:6px;border-radius:3px;background:#2e333b;overflow:hidden;margin:4px 0 6px;visibility:hidden}
 body[data-s=listening] .meterbox{visibility:visible}
 .meter{height:100%;width:0;background:var(--listen);transition:width .08s}
@@ -61,7 +62,7 @@ input[type=range]{width:100%}
 </head>
 <body data-s="idle">
 <header>
-  <h1>アバターと会話・試作版 v7</h1>
+  <h1>アバターと会話・試作版 v11</h1>
   <button class="gear" id="openSet">設定</button>
 </header>
 <main>
@@ -98,8 +99,8 @@ input[type=range]{width:100%}
     </select>
     <label for="stt">聞き取り方式</label>
     <select id="stt">
-      <option value="openai">OpenAIで文字起こし（高精度・おすすめ）</option>
-      <option value="safari">iPhone標準（無料・精度は低め）</option>
+      <option value="safari">iPhone標準（無料・おすすめ）</option>
+      <option value="openai">OpenAIで文字起こし（実験中）</option>
     </select>
     <label for="sttModel">文字起こしモデル</label>
     <input type="text" id="sttModel" autocomplete="off">
@@ -110,8 +111,8 @@ input[type=range]{width:100%}
     <input type="text" id="avName">
     <label for="tts">声の方式</label>
     <select id="tts">
-      <option value="openai">OpenAIの声（自然・安定・おすすめ）</option>
-      <option value="iphone">iPhoneの声（無料）</option>
+      <option value="iphone">iPhoneの声（無料・おすすめ）</option>
+      <option value="openai">OpenAIの声（自然・少し費用あり）</option>
     </select>
     <label for="ttsVoice">OpenAIの声の種類</label>
     <select id="ttsVoice">
@@ -130,6 +131,7 @@ input[type=range]{width:100%}
     <label for="pitch">声の高さ：<span id="pitchV"></span></label>
     <input type="range" id="pitch" min="0.6" max="1.6" step="0.05">
     <div class="row"><button class="reset" id="testVoice" style="flex:1;min-height:44px;border-radius:10px;border:0;margin-top:12px;font-size:16px">声を試す</button></div>
+    <label class="check"><input type="checkbox" id="showYou">自分が話した言葉を文字で表示する</label>
     <label class="check"><input type="checkbox" id="auto">話し終わったら自動で聞き取りを続ける</label>
     <div class="btns">
       <button class="reset" id="resetChat">会話をリセット</button>
@@ -150,8 +152,8 @@ const cfg = {
   userName: store.get('userName',''), avName: store.get('avName',''),
   voice: store.get('voice',''), rate: parseFloat(store.get('rate','0.95')),
   pitch: parseFloat(store.get('pitch','1')), auto: store.get('auto','0') === '1',
-  stt: store.get('stt','openai'), sttModel: store.get('sttModel','gpt-4o-mini-transcribe'),
-  tts: store.get('tts','openai'), ttsVoice: store.get('ttsVoice','coral'), ttsModel: store.get('ttsModel','gpt-4o-mini-tts')
+  stt: store.get('stt2','safari'), sttModel: store.get('sttModel','gpt-4o-mini-transcribe'),
+  tts: store.get('tts2','iphone'), showYou: store.get('showYou','0') === '1', ttsVoice: store.get('ttsVoice','coral'), ttsModel: store.get('ttsModel','gpt-4o-mini-tts')
 };
 
 /* ---------- 動画の切り替え ---------- */
@@ -188,7 +190,7 @@ let voices = [];
 function loadVoices(){
   voices = speechSynthesis.getVoices().filter(v => /ja/i.test(v.lang));
   const sel = $('voice'); sel.innerHTML = '';
-  const def = document.createElement('option'); def.value=''; def.textContent='自動（日本語）'; sel.appendChild(def);
+  const def = document.createElement('option'); def.value=''; def.textContent='自動（日本語の女性の声）'; sel.appendChild(def);
   voices.forEach(v => { const o = document.createElement('option'); o.value = v.voiceURI; o.textContent = v.name; sel.appendChild(o); });
   sel.value = cfg.voice;
 }
@@ -204,11 +206,11 @@ async function fetchT(url, opt, ms = 30000){
 let stopSpeak = false;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // iPhone：マイク使用後は音の出口が受話口のままになるので、再生用に切り替える
-function audioMode(type){ try{ if (navigator.audioSession) navigator.audioSession.type = type; }catch(e){} }
+function audioMode(type){ if (cfg.stt !== 'openai' && cfg.tts !== 'openai') return; try{ if (navigator.audioSession) navigator.audioSession.type = type; }catch(e){} }
 function speak(text){
   stopSpeak = false;
   audioMode('playback');
-  try{ speechSynthesis.cancel(); speechSynthesis.resume(); }catch(e){}
+  try{ if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel(); }catch(e){}
   let started = false;
   setTimeout(() => { if (!started && !stopSpeak) status('声が出ない場合：音量ボタンで音量を上げ、マナーモードを解除してから、もう一度お試しください。'); }, 4000);
   const parts = text.match(/[^。！？!?\n]+[。！？!?]?/g) || [text];
@@ -219,7 +221,11 @@ function speak(text){
       const part = parts[i++].trim(); if (!part) return next();
       const u = new SpeechSynthesisUtterance(part);
       u.lang = 'ja-JP'; u.rate = cfg.rate; u.pitch = cfg.pitch;
-      const v = voices.find(x => x.voiceURI === cfg.voice); if (v) u.voice = v;
+      // 声を選んでいないときは、日本語の女性の声（Kyokoなど）を優先する
+      const v = voices.find(x => x.voiceURI === cfg.voice)
+        || voices.find(x => /kyoko|o-?ren|sakura|female|女性/i.test(x.name))
+        || voices.find(x => !/otoya|hattori|male|男性/i.test(x.name));
+      if (v) u.voice = v;
       let done = false;
       const fin = () => { if (done) return; done = true; clearTimeout(t); next(); };
       u.onstart = () => { started = true; status(''); };
@@ -391,7 +397,7 @@ function listenSafari(){
     audioMode('play-and-record');
     rec = new SR(); rec.lang = 'ja-JP'; rec.interimResults = true; rec.continuous = true;
     let text = '', silence = null, err = null;
-    const arm = () => { clearTimeout(silence); silence = setTimeout(() => { try{ rec.stop() }catch(e){} }, 1800); };
+    const arm = () => { clearTimeout(silence); silence = setTimeout(() => { try{ rec.stop() }catch(e){} }, 1300); };
     rec.onresult = e => {
       text = ''; for (let i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
       $('you').textContent = '🗣 ' + text; arm();
@@ -454,16 +460,17 @@ async function turn(){
     const { text, emo } = await ask(heard);
     setState('speaking');
     $('ai').textContent = text;
-    if (emo === 'laugh' || emo === 'sorry') await show(emo, true);
-    else if (emo === 'nod') await show('nod', true);
-    if (state !== 'speaking') return;
-    show('talk');
-    await sleep(300); // マイクが完全に止まるのを待つ
+    // 待たせないよう、声はすぐに出し始める。表情の動画は最初の約1秒だけ見せてから口の動きに切り替える
+    if (emo === 'laugh' || emo === 'sorry' || emo === 'nod'){
+      show(emo, true);
+      setTimeout(() => { if (state === 'speaking') show('talk'); }, 1000);
+    } else show('talk');
+    if (cfg.stt === 'openai') await sleep(300); // 録音方式のときだけ、マイクが止まるのを待つ
     await say(text);
     audioMode('auto');
     if (state !== 'speaking') return;
     toIdle();
-    if (cfg.auto) setTimeout(() => { if (state === 'idle') turn(); }, 400);
+    if (cfg.auto) setTimeout(() => { if (state === 'idle') turn(); }, 250);
   }catch(e){
     toIdle();
     const msg = String(e.message || e);
@@ -478,7 +485,7 @@ async function turn(){
 function toIdle(){ setState('idle'); show('blink'); }
 
 $('main').addEventListener('click', () => {
-  unlockAudio(); ensureCtx(); playAll();
+  unlockAudio(); if (cfg.stt === 'openai') ensureCtx(); playAll();
   if (state === 'idle'){
     if (!cfg.key){ openSettings(); status('最初にAPIキーを入れてください。'); return; }
     turn();
@@ -490,6 +497,7 @@ $('main').addEventListener('click', () => {
 function openSettings(){
   $('key').value = cfg.key; $('model').value = cfg.model; $('userName').value = cfg.userName; $('avName').value = cfg.avName;
   $('stt').value = cfg.stt; $('sttModel').value = cfg.sttModel;
+  $('showYou').checked = cfg.showYou;
   $('tts').value = cfg.tts; $('ttsVoice').value = cfg.ttsVoice;
   loadVoices(); $('rate').value = cfg.rate; $('pitch').value = cfg.pitch; $('auto').checked = cfg.auto;
   $('rateV').textContent = cfg.rate; $('pitchV').textContent = cfg.pitch;
@@ -499,6 +507,7 @@ function readForm(){
   cfg.key = $('key').value.trim(); cfg.model = $('model').value; cfg.userName = $('userName').value.trim();
   cfg.avName = $('avName').value.trim(); cfg.voice = $('voice').value; cfg.rate = parseFloat($('rate').value);
   cfg.pitch = parseFloat($('pitch').value); cfg.auto = $('auto').checked;
+  cfg.showYou = $('showYou').checked; document.body.classList.toggle('showyou', cfg.showYou);
   cfg.tts = $('tts').value; cfg.ttsVoice = $('ttsVoice').value;
   cfg.stt = $('stt').value; cfg.sttModel = $('sttModel').value.trim() || 'gpt-4o-mini-transcribe';
 }
@@ -510,6 +519,7 @@ $('testVoice').onclick = () => { unlockAudio(); readForm(); speechSynthesis.canc
   say('こんにちは。今日はどんな一日でしたか？'); };
 $('saveSet').onclick = () => {
   readForm();
+  store.set('stt2', cfg.stt); store.set('tts2', cfg.tts);
   Object.entries(cfg).forEach(([k, v]) => store.set(k, typeof v === 'boolean' ? (v ? '1' : '0') : String(v)));
   $('sheet').classList.remove('open');
   if (!cfg.key) status('APIキーが未設定です。');
@@ -518,6 +528,7 @@ $('saveSet').onclick = () => {
 };
 $('resetChat').onclick = () => { history = []; $('you').textContent = ''; $('ai').textContent = '会話をリセットしました。'; $('sheet').classList.remove('open'); };
 
+document.body.classList.toggle('showyou', cfg.showYou);
 if (!cfg.key) openSettings();
 }
 </script>
